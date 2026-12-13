@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture Diagram — System & Ecosystem</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script src="https://unpkg.com/panzoom@9.4.3/dist/panzoom.min.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#0f172a; color:#e2e8f0; font:15px/1.6 'Segoe UI',system-ui,sans-serif; overflow:hidden; height:100vh; display:flex; flex-direction:column; }
+  .bar { background:#1e293b; border-bottom:1px solid #334155; padding:10px 20px; display:flex; align-items:center; gap:16px; flex-shrink:0; z-index:10; }
+  .bar h1 { font-size:18px; color:#5eead4; white-space:nowrap; }
+  .bar .hint { color:#64748b; font-size:12px; }
+  .btns { margin-left:auto; display:flex; gap:6px; }
+  .btn { background:#334155; border:1px solid #475569; color:#e2e8f0; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .btn:hover { background:#475569; }
+  #canvas { flex:1; overflow:hidden; position:relative; }
+  #zoomEl { transform-origin:0 0; cursor:grab; padding:40px; }
+  #zoomEl:active { cursor:grabbing; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>🏛️ Architecture Diagram</h1>
+  <span class="hint">scroll = zoom · drag = pan</span>
+  <div class="btns">
+    <button class="btn" onclick="pz.zoomIn()">+</button>
+    <button class="btn" onclick="pz.zoomOut()">−</button>
+    <button class="btn" onclick="pz.reset()">reset</button>
+  </div>
+</div>
+<div id="canvas">
+  <div id="zoomEl">
+
+    <div class="mermaid" data-name="arch">
+flowchart TB
+    subgraph DEV["Dev Machine - D:\data_versioning_dec"]
+        direction LR
+        SRC["src/generate_data.py<br/>src/process_data.py<br/>src/evaluate.py"]
+        PARAMS["params.yaml<br/>knobs: n_samples, n_features"]
+        DVCY["dvc.yaml<br/>3-stage pipeline"]
+        LOCK["dvc.lock<br/>output to MD5 hash map"]
+        DATA["data/ + reports/<br/>gitignored - never in git"]
+        CACHE[".dvc/cache<br/>local copy of chunks"]
+        SCRIPTS["scripts/*.py<br/>integrations/*.py<br/>configure, init, sync, verify"]
+        ORCH["orchestration/pipeline.py<br/>Dagster - optional automation"]
+    end
+
+    subgraph GIT["GitHub - scai-learning-hub/lakefs-v3"]
+        GH["branch main + tags v1..vN<br/>stores: code, params, dvc.lock, reports"]
+    end
+
+    subgraph OBJ["MinIO - :9000 (S3 API)"]
+        MIN[("bucket: mlops-storage<br/>dvc/proj-1/files/md5/*<br/>content-addressed chunks<br/>every generation, deduplicated")]
+    end
+
+    subgraph LFS["lakeFS - :8000"]
+        LF["repo: proj-1<br/>branch main + tags v1..vN<br/>git-like history over data<br/>revert / branch / diff"]
+    end
+
+    subgraph DOCK["Docker Desktop"]
+        PG[("Postgres :5432<br/>lakeFS DB: users, creds,<br/>repos, commits, tags")]
+    end
+
+    PARAMS --> DVCY --> SRC
+    SRC --> DATA
+    SRC --> LOCK
+    SRC -->|"reports/"| GH
+    DATA --> CACHE
+    CACHE -->|"dvc push -r minio"| MIN
+    LOCK -->|"git tracks it"| GH
+    GH -->|"git tag vN + push"| GIT
+    SCRIPTS -->|"sync_version.py<br/>imports lockfile hashes"| LF
+    LF -->|"backing store<br/>same physical bytes"| MIN
+    LF -->|"auth + metadata"| PG
+
+    style DEV fill:#1e293b,stroke:#5eead4
+    style GIT fill:#1a2332,stroke:#f59e0b
+    style OBJ fill:#172e1b,stroke:#34d399
+    style LFS fill:#1a2332,stroke:#38bdf8
+    style DOCK fill:#1e293b,stroke:#94a3b8
+    </div>
+
+    <br><br>
+
+    <div class="mermaid" data-name="swap">
+flowchart LR
+    subgraph CURRENT["Current Stack"]
+        G["GitHub"]
+        M["MinIO (S3 API)"]
+        L["lakeFS OSS"]
+        D["Dagster"]
+        O["Local conda"]
+    end
+
+    subgraph SWAPS["Can swap to"]
+        G2["GitLab / Azure DevOps<br/>DagsHub"]
+        M2["AWS S3<br/>Cloudflare R2<br/>DigitalOcean Spaces<br/>GCS / Azure Blob"]
+        L2["lakeFS Cloud<br/>lakeFS Enterprise"]
+        D2["Airflow / Prefetch<br/>GitHub Actions"]
+        O2["Docker / VM / K8s"]
+    end
+
+    G -.->|"git remote + token"| G2
+    M -.->|".env: endpoint + keys"| M2
+    L -.->|".env: LAKEFS_ENDPOINT"| L2
+    D -.->|"rewrite orchestration/"| D2
+    O -.->|"package requirement.txt"| O2
+
+    style CURRENT fill:#1e293b,stroke:#5eead4
+    style SWAPS fill:#1a2332,stroke:#a78bfa
+    </div>
+
+  </div>
+</div>
+<script>
+  mermaid.initialize({startOnLoad:true, theme:'dark', flowchart:{useMaxWidth:false}});
+  mermaid.run().then(() => {
+    pz = panzoom(document.getElementById('zoomEl'), {
+      maxZoom: 5, minZoom: 0.15, smoothScroll: false, zoomDoubleClickSpeed: 1
+    });
+  });
+</script>
+</body>
+</html>

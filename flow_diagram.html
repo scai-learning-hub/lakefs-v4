@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow Diagram — How the Code Works</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script src="https://unpkg.com/panzoom@9.4.3/dist/panzoom.min.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#0f172a; color:#e2e8f0; font:15px/1.6 'Segoe UI',system-ui,sans-serif; overflow:hidden; height:100vh; display:flex; flex-direction:column; }
+  .bar { background:#1e293b; border-bottom:1px solid #334155; padding:10px 20px; display:flex; align-items:center; gap:16px; flex-shrink:0; z-index:10; }
+  .bar h1 { font-size:18px; color:#5eead4; white-space:nowrap; }
+  .bar .hint { color:#64748b; font-size:12px; }
+  .btns { margin-left:auto; display:flex; gap:6px; }
+  .btn { background:#334155; border:1px solid #475569; color:#e2e8f0; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .btn:hover { background:#475569; }
+  #canvas { flex:1; overflow:hidden; position:relative; display:flex; align-items:center; justify-content:center; }
+  #zoomEl { transform-origin:0 0; cursor:grab; }
+  #zoomEl:active { cursor:grabbing; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>🔄 Flow Diagram</h1>
+  <span class="hint">scroll = zoom · drag = pan</span>
+  <div class="btns">
+    <button class="btn" onclick="pz.zoomIn()">+</button>
+    <button class="btn" onclick="pz.zoomOut()">−</button>
+    <button class="btn" onclick="pz.reset()">reset</button>
+  </div>
+</div>
+<div id="canvas">
+  <div id="zoomEl">
+    <div class="mermaid">
+flowchart TD
+    START(["Edit params.yaml<br/>e.g. n_samples: 800 to 2000"]) --> REPRO
+
+    subgraph REPRO["dvc repro - runs 3 stages"]
+        direction TB
+        S1["1. generate<br/>python src/generate_data.py<br/>reads params.yaml<br/>writes: data/raw/dataset.csv"]
+        S2["2. process<br/>python src/process_data.py<br/>reads: data/raw/dataset.csv<br/>writes: train.csv + test.csv"]
+        S3["3. evaluate<br/>python src/evaluate.py<br/>reads: train + test<br/>writes: metrics.json + reports"]
+        S1 --> S2 --> S3
+    end
+
+    REPRO --> LOCK["dvc.lock updated<br/>each output gets MD5 hash<br/>e.g. dataset.csv to md5:d8002171"]
+    LOCK --> PUSH["dvc push -r minio<br/>uploads only NEW chunks<br/>to s3://mlops-storage/dvc/proj-1/"]
+    PUSH --> COMMIT["git add -A<br/>git commit -m v2<br/>git tag v2"]
+    COMMIT --> GITPUSH["git push origin main<br/>git push origin v2"]
+    GITPUSH --> SYNC["python scripts/sync_version.py --tag v2<br/>reads dvc.lock at tag v2<br/>imports dataset files into lakeFS"]
+    SYNC --> DONE(["Version v2 complete<br/>GitHub: tag v2<br/>lakeFS: tag v2<br/>MinIO: chunks stored"])
+
+    DONE -.->|"change params again"| START
+
+    style START fill:#1e3a5f,stroke:#5eead4,color:#5eead4
+    style DONE fill:#1e3a5f,stroke:#34d399,color:#34d399
+    style LOCK fill:#3b2f4f,stroke:#a78bfa,color:#c4b5fd
+    style PUSH fill:#1e3b32,stroke:#34d399,color:#34d399
+    style SYNC fill:#1e3b32,stroke:#38bdf8,color:#38bdf8
+    </div>
+  </div>
+</div>
+<script>
+  mermaid.initialize({startOnLoad:true, theme:'dark', flowchart:{useMaxWidth:false}});
+  mermaid.run().then(() => {
+    pz = panzoom(document.getElementById('zoomEl'), {
+      maxZoom: 5, minZoom: 0.2, smoothScroll: false, zoomDoubleClickSpeed: 1
+    });
+  });
+</script>
+</body>
+</html>

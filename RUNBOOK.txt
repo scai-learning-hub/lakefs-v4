@@ -1,0 +1,312 @@
+================================================================
+  MLOPS DATA VERSIONING - MASTER RUNBOOK (v1..v5 + rollbacks)
+  Machine: D:\data_versioning_dec | Env: conda mlops_temp
+  Journey: Clean -> lakeFS setup -> GitHub repo -> v1 -> v2 -> v3
+           -> ROLLBACK v2 -> v4 -> v5 -> ROLLBACK v2
+================================================================
+
+RUN ALL IN: cmd.exe (not PowerShell), e.g.:
+    conda activate mlops_temp
+    cd /d D:\data_versioning_dec
+
+HOW TO READ THIS:
+  - Lines starting with ">" are commands you type.
+  - OK: lines are what success looks like.
+  - YOU: lines are browser / manual steps.
+
+================================================================
+PHASE 0 - WIPE SERVERS TO ABSOLUTE ZERO
+================================================================
+
+> docker compose -f docker/compose.lakefs.yml --env-file .env down -v
+> docker compose -f docker/compose.lakefs.yml --env-file .env up -d
+> docker ps
+
+OK: mlops-lakefs Up (healthy), mlops-lakefs-db (healthy), mlops-minio (healthy)
+NOTE: -v deletes the lakeFS DATABASE (users, creds, repos) AND MinIO data.
+      Wait ~30s. If ports 8000/9000 are busy, stop those apps first.
+
+================================================================
+PHASE 1 - LAKEFS FIRST-TIME SETUP (YOU, IN BROWSER)
+================================================================
+
+YOU: 1. Open http://localhost:8000
+        -> Setup wizard: username admin, your email, country -> Setup
+     2. Next screen shows Access Key ID + Secret Access Key
+        (SHOWN ONLY ONCE - copy them!)
+     3. Edit .env - put the NEW keys into ALL FOUR lines:
+           LAKEFS_ACCESS_KEY_ID=...
+           LAKEFS_SECRET_ACCESS_KEY=...
+           LAKECTL_CREDENTIALS_ACCESS_KEY_ID=...
+           LAKECTL_CREDENTIALS_SECRET_ACCESS_KEY=...
+     4. Keep as-is: PROJECT_NAME=proj-1, LAKEFS_REPOSITORY=proj-1,
+        GIT_PUSH_ENABLED=false
+
+================================================================
+PHASE 2 - CREATE NEW GITHUB REPO (YOU, IN BROWSER)
+================================================================
+
+YOU: 1. github.com -> New repository
+        Name: mlops-versioning-lab (or your choice)
+        EMPTY - no README, no .gitignore, no license -> Create
+     2. Edit .env:
+           GITHUB_REPO_URL=https://github.com/scai-learning-hub/<repo-name>.git
+
+NOTE: In every push command below, replace <repo-name> with yours.
+      The push URL carries the token so Windows credential manager
+      (wrong account scai-aiml) never causes a 403.
+
+================================================================
+PHASE 3 - LOCAL: FRESH GIT + DVC (ONE SCRIPT)
+================================================================
+
+> rmdir /s /q .git
+> rmdir /s /q .dvc
+> rmdir /s /q data
+> rmdir /s /q reports
+> del dvc.lock
+
+(safe: data is synthetic, dvc repro regenerates it; MinIO wiped too)
+
+> python scripts/init_git_dvc.py
+
+NOTE: This script does everything in the correct order:
+      1. git init -b main        (DVC 3.x requires git first)
+      2. dvc init                (creates .dvc/ scaffolding)
+      3. git add + commit        (ONE root commit with project + DVC files)
+      4. git remote add origin   (from GITHUB_REPO_URL in .env)
+      5. git remote set-url --push (inlines GITHUB_TOKEN to avoid 403)
+      Safe to re-run - skips steps already done.
+
+OK: "Initialized ... .git/"
+OK: "Initialized DVC repository."
+OK: "[main (root-commit) ...] Initial project setup with DVC"
+OK: "Push URL set with token"
+
+================================================================
+PHASE 4 - STORAGE + LAKEFS PROJECT
+================================================================
+
+> python scripts/configure_storage.py --backend minio
+
+OK: "OK: Connected to bucket 'mlops-storage' at http://localhost:9000"
+OK: "minio s3://mlops-storage/dvc/proj-1 (default)"
+
+> python scripts/init_project.py --project proj-1
+
+OK: "Repository created: 'proj-1'"
+OK: "Done: lakeFS repository 'proj-1' is ready."
+NOTE: this also validates your NEW lakeFS keys - failures show here.
+
+================================================================
+PHASE 5 - VERSION v1 (n_samples = 800, BASELINE)
+================================================================
+
+> powershell -Command "(gc params.yaml) -replace 'n_samples: \d+','n_samples: 800' | sc params.yaml"
+> dvc repro
+OK: all 3 stages run (generate / process / evaluate)
+
+> dvc push -r minio
+OK: "3 files pushed"
+
+> git add -A
+> git commit -m "v1: n_samples=800 (baseline)"
+> git tag v1
+> git push origin main
+OK: "* [new branch] main -> main"
+> git push origin v1
+OK: "* [new tag] v1 -> v1"
+
+> python scripts/sync_version.py --tag v1 --revision HEAD
+OK: "status": "success" + 3 verified_files
+
+================================================================
+PHASE 6 - VERSION v2 (n_samples = 2000)
+================================================================
+
+> powershell -Command "(gc params.yaml) -replace 'n_samples: \d+','n_samples: 2000' | sc params.yaml"
+> type params.yaml
+(CHECK it now says 2000 before continuing!)
+
+> dvc repro
+> dvc push -r minio
+OK: "3 files pushed"
+
+> git add -A
+> git commit -m "v2: n_samples 800 -> 2000"
+> git tag v2
+> git push origin main
+> git push origin v2
+
+> python scripts/sync_version.py --tag v2 --revision HEAD
+OK: "status": "success"
+
+> type reports\data_metrics.json
+OK: total_rows: 2000
+
+================================================================
+PHASE 7 - VERSION v3 (n_samples = 5000)
+================================================================
+
+> powershell -Command "(gc params.yaml) -replace 'n_samples: \d+','n_samples: 5000' | sc params.yaml"
+> dvc repro
+> dvc push -r minio
+> git add -A
+> git commit -m "v3: n_samples 2000 -> 5000"
+> git tag v3
+> git push origin main
+> git push origin v3
+> python scripts/sync_version.py --tag v3 --revision HEAD
+> type reports\data_metrics.json
+OK: total_rows: 5000
+
+================================================================
+PHASE 8 - !!! ROLLBACK TO v2 (EVERYTHING MOVES BACK) !!!
+================================================================
+
+HOW IT WORKS:
+  git main           -> git reset --hard v2   (pointer moves)
+  data files on disk -> dvc checkout          (DVC swaps from local cache)
+  GitHub             -> git push --force      (main rewritten to v2)
+  lakeFS main        -> sync_version.py while worktree = v2 content
+                        (new import commit; event recorded, tagged rollback-1)
+  MinIO              -> NEVER moves (vault: keeps every generation)
+
+> git reset --hard v2
+OK: HEAD is now at <sha of v2>
+
+> dvc checkout
+OK: "M data\processed\test.csv" etc.
+
+> type reports\data_metrics.json
+OK: total_rows: 8000   <- YOU ARE AT v2 NOW (v2 had 8000 in the real history)
+
+> git push --force origin main
+OK: "+ <old>...<new> main -> main (forced update)"
+
+> python scripts/sync_version.py --tag rollback-1 --revision HEAD
+OK: "status": "success", "lakefs_tag": "rollback-1"
+
+> git tag rollback-1
+> git push origin rollback-1
+OK: "* [new tag] rollback-1 -> rollback-1"
+
+END STATE: git/GitHub main = v2 commit; lakeFS main = v2 content;
+           tags v1,v2,v3 intact (audit trail).
+
+================================================================
+PHASE 9 - VERSION v4 (AFTER ROLLBACK: n_samples = 4000)
+================================================================
+
+> powershell -Command "(gc params.yaml) -replace 'n_samples: \d+','n_samples: 4000' | sc params.yaml"
+> dvc repro
+> dvc push -r minio
+> git add -A
+> git commit -m "v4: n_samples 2000 -> 4000 (after rollback-1)"
+> git tag v4
+> git push origin main
+> git push origin v4
+> python scripts/sync_version.py --tag v4 --revision HEAD
+> type reports\data_metrics.json
+OK: total_rows: 4000
+
+================================================================
+PHASE 10 - VERSION v5 (n_samples = 8000)
+================================================================
+
+> powershell -Command "(gc params.yaml) -replace 'n_samples: \d+','n_samples: 8000' | sc params.yaml"
+> dvc repro
+> dvc push -r minio
+> git add -A
+> git commit -m "v5: n_samples 4000 -> 8000"
+> git tag v5
+> git push origin main
+> git push origin v5
+> python scripts/sync_version.py --tag v5 --revision HEAD
+> type reports\data_metrics.json
+OK: total_rows: 8000
+
+================================================================
+PHASE 11 - !!! FINAL ROLLBACK TO v2 !!!
+================================================================
+
+> git reset --hard v2
+> dvc checkout
+> type reports\data_metrics.json
+OK: total_rows: 8000
+
+> git push --force origin main
+> python scripts/sync_version.py --tag rollback-2 --revision HEAD
+> git tag rollback-2
+> git push origin rollback-2
+
+OK: lakeFS main = v2 content again; rollback-2 tag records the event;
+    v4/v5 tags still browsable in lakeFS + GitHub.
+
+================================================================
+FINAL VERIFICATION (ONE SCREEN EACH)
+================================================================
+
+> git log main --oneline -n 3
+> git tag --list
+Expected tags: v1 v2 v3 v4 v5 rollback-1 rollback-2
+
+> git describe --tags
+(may print rollback-2-0-g... - that's fine, same commit area)
+
+> type reports\data_metrics.json
+OK: total_rows: 8000
+
+lakeFS UI  http://localhost:8000  -> repo proj-1
+  - Tags tab: v1, v2, v3, v4, v5, rollback-1, rollback-2
+  - Commits tab on main: all imports + rollbacks, in order
+  - Browse data/raw/dataset.csv:
+      main            -> 8000 rows
+      tag v3          -> 5000
+      tag v4          -> 4000
+      tag v5          -> 8000
+
+GitHub -> Tags dropdown: all 7 tags.
+MinIO  http://localhost:9001 (minioadmin/minioadmin)
+  - mlops-storage/dvc/proj-1  : every generation still stored (vault)
+
+================================================================
+JOURNEY MAP (WHERE main POINTS AFTER EACH PHASE)
+================================================================
+
+Phase 5  v1            tags: v1
+Phase 6  v2            tags: v1 v2
+Phase 7  v3            tags: v1 v2 v3
+Phase 8  ROLLBACK v2   tags: v1 v2 v3 rollback-1
+Phase 9  v4            tags: v1 v2 v3 rollback-1 v4
+Phase 10 v5            tags: v1 v2 v3 rollback-1 v4 v5
+Phase 11 ROLLBACK v2   tags: v1 v2 v3 rollback-1 v4 v5 rollback-2
+
+================================================================
+CHEAT SHEET - WHAT EACH LAYER MEANS
+================================================================
+
+git/GitHub : code + params + dvc.lock + reports   (small, versioned files)
+DVC        : WHERE the data files are tracked; repro regenerates,
+             checkout time-travels data from cache, push uploads to MinIO
+MinIO      : the vault - content-addressed chunks of every dataset
+             generation; NEVER moved on rollback
+lakeFS     : git-like server for the DATA - main branch + tags mirror
+             every version; revert/sync = its "rollback"
+Git tags   : the audit trail - never rewritten, never deleted
+
+================================================================
+NEXT VERSION AFTER THIS RUNBOOK (ANY N)
+================================================================
+
+> powershell -Command "(gc params.yaml) -replace 'n_samples: \d+','n_samples: <NEW>' | sc params.yaml"
+> dvc repro
+> dvc push -r minio
+> git add -A
+> git commit -m "v<n>: n_samples <OLD> -> <NEW>"
+> git tag v<n>
+> git push origin main
+> git push origin v<n>
+> python scripts/sync_version.py --tag v<n> --revision HEAD
+
+================================================================
