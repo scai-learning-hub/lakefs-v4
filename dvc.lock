@@ -1,0 +1,77 @@
+schema: '2.0'
+stages:
+  generate:
+    cmd: python src/generate_data.py
+    deps:
+    - path: src/generate_data.py
+      hash: md5
+      md5: ef3098b80287c91bb28cf4f6b58e29cb
+      size: 658
+    params:
+      params.yaml:
+        data.n_features: 10
+        data.n_samples: 800
+        data.random_state: 42
+    outs:
+    - path: data/raw/dataset.csv
+      hash: md5
+      md5: acfd931ee9c986f7168ad8b1f59a0075
+      size: 156717
+  process:
+    cmd: python src/process_data.py
+    deps:
+    - path: data/raw/dataset.csv
+      hash: md5
+      md5: acfd931ee9c986f7168ad8b1f59a0075
+      size: 156717
+    - path: src/process_data.py
+      hash: md5
+      md5: 76859ba6ae3ce63892e676e6f5c3fe15
+      size: 539
+    params:
+      params.yaml:
+        data.test_size: 0.2
+    outs:
+    - path: data/processed/test.csv
+      hash: md5
+      md5: 5d50968eb6060cca45a4fcfb5dfb4f11
+      size: 30792
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 4e2f68560ce0dd1b281148ceb780cd29
+      size: 122810
+  evaluate:
+    cmd: python src/evaluate.py
+    deps:
+    - path: data/processed/test.csv
+      hash: md5
+      md5: 5d50968eb6060cca45a4fcfb5dfb4f11
+      size: 30792
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 4e2f68560ce0dd1b281148ceb780cd29
+      size: 122810
+    - path: src/evaluate.py
+      hash: md5
+      md5: 04f69f1c27b43d0f4b431b909a27d066
+      size: 2373
+    params:
+      params.yaml:
+        model:
+          n_estimators: 200
+          max_depth: 15
+          min_samples_split: 5
+          learning_rate: 0.05
+    outs:
+    - path: reports/data_metrics.json
+      hash: md5
+      md5: 739cdf214746577b57c389ab9198171b
+      size: 169
+    - path: reports/feature_importance.csv
+      hash: md5
+      md5: 0feb1cb9253b94f7b96d5e17846cd8fb
+      size: 330
+    - path: reports/metrics.json
+      hash: md5
+      md5: ba7acdee7f7a42df7fab42c199d953c4
+      size: 89

@@ -1,0 +1,8 @@
+[core]
+    remote = minio
+['remote "minio"']
+    url = s3://mlops-storage/dvc/proj-1
+    endpointurl = http://localhost:9000
+    region = us-east-1
+['remote "dagshub"']
+    url = https://dagshub.com/dwivediavivek/august_demo_dagster.dvc
